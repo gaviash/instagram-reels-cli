@@ -1,0 +1,250 @@
+"""Tests hors ligne de reels.py (aucune requête réseau) :  .venv/bin/python -I tests/test_reels.py"""
+import base64
+import contextlib
+import io
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import reels  # noqa: E402
+
+FIX = os.path.join(ROOT, "upstream", "instagram", "fixtures")
+YTDLP_JSON = {"id": "DgIfuC8x6Ml", "channel": "regulatedwithjulia", "timestamp": 1795541606, "like_count": 3,
+              "comment_count": 6, "description": "The days of glamorising burnout are over.",
+              "formats": [{"url": "https://cdn/x"}], "comments": [
+                  {"author": "a", "text": "low", "like_count": 1}, {"author": "b", "text": "top", "like_count": 9}]}
+
+
+def fake_ytdlp(returncode=0, stdout=None, stderr=""):
+    """Remplace yt-dlp : which() le trouve, subprocess.run renvoie ce JSON."""
+    return (mock.patch.object(reels.shutil, "which", side_effect=lambda n: "/bin/yt-dlp" if n == "yt-dlp" else None),
+            mock.patch.object(reels.subprocess, "run", return_value=mock.Mock(
+                returncode=returncode, stdout=json.dumps(YTDLP_JSON) if stdout is None else stdout, stderr=stderr)))
+
+
+def fixture(name):
+    with open(os.path.join(FIX, name)) as f:
+        return json.load(f)
+
+
+def run(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = reels.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def post(code, plays=None, likes=None):
+    return {"code": code, "id": "4017489013283287949", "link": f"https://www.instagram.com/reel/{code}/",
+            "caption": "x" * 300, "published_at": None, "owner": {"username": "u"},
+            "stats": {"play_count": plays, "like_count": likes, "comment_count": None}, "video": None}
+
+
+class Derived(unittest.TestCase):
+    def test_est_date_from_id(self):  # vérifié en réel : taken_at 2026-10-27T23:00:07Z
+        self.assertEqual(reels.est_date("4017489013283287949"), "2026-10-27")
+        self.assertIsNone(reels.est_date("abc"))
+
+    def test_cdn_duration(self):
+        efg = base64.urlsafe_b64encode(json.dumps({"duration_s": 99}).encode()).decode().rstrip("=")
+        self.assertEqual(reels.cdn_duration(f"https://x.fbcdn.net/v.mp4?efg={efg}&oe=1"), 99)
+        self.assertIsNone(reels.cdn_duration("https://x.fbcdn.net/v.mp4"))
+        self.assertIsNone(reels.cdn_duration(None))
+
+    def test_manifest_duration(self):
+        self.assertEqual(reels.manifest_duration({"video_dash_manifest": '<MPD mediaPresentationDuration="PT99.472832S">'}), 99.473)
+        self.assertIsNone(reels.manifest_duration({}))
+
+
+class Validation(unittest.TestCase):
+    def test_keyword_lowercased(self):  # Instagram renvoie 0 résultat pour "AI productivity"
+        self.assertEqual(reels.keyword("  AI   Productivity "), "ai productivity")
+        for bad in ("", "   ", "x" * 101):
+            with self.assertRaises(reels.Fail):
+                reels.keyword(bad)
+
+    def test_post_ref(self):
+        self.assertEqual(reels.post_ref("https://www.instagram.com/reel/DfA_PjVyPON/")[0], "DfA_PjVyPON")
+        self.assertEqual(reels.post_ref("DfA_PjVyPON")[0], "DfA_PjVyPON")
+        for bad in ("https://evil.example.com/reel/DfA_PjVyPON/", "https://www.instagram.com/share/reel/_abc/x",
+                    "https://www.instagram.com/reel/DfA;rm -rf ~/", "$(id)", "https://www.instagram.com/nike/"):
+            with self.assertRaises(reels.Fail, msg=bad):
+                reels.post_ref(bad)
+
+
+class Output(unittest.TestCase):
+    def test_pack_keeps_null_never_zero(self):
+        rows, unavailable = reels.pack([post("AAAAA1", plays=5), post("AAAAA2", plays=None)], 50)
+        self.assertEqual(unavailable, ["published_at", "like_count", "comment_count"])
+        self.assertNotIn("like_count", rows[0])
+        self.assertIsNone(rows[1]["play_count"])            # absent partiel : reste null
+        self.assertEqual(rows[0]["published_est"], "2026-10-27")
+        self.assertLessEqual(len(rows[0]["caption"]), 50)
+
+    def test_text_mode_strips_terminal_escapes(self):
+        evil = post("AAAAA1", plays=1)
+        evil["caption"] = "hi\x1b]0;pwned\x07\x1b[2J there\nnext"
+        with mock.patch.object(reels.discovery, "search_keyword", return_value={"posts": [evil], "next_cursor": None}):
+            code, out, _ = run(["search", "x"])
+        self.assertNotIn("\x1b", out)
+        self.assertIn("hi]0;pwned[2J there next", out)
+
+    def test_collect_dedup_and_stop(self):
+        pages = {None: {"posts": [post("AAAAA1"), post("AAAAA2")], "next_cursor": "c1"},
+                 "c1": {"posts": [post("AAAAA2"), post("AAAAA3")], "next_cursor": None}}
+        calls = []
+        items, _, meta = reels.collect(lambda c: calls.append(c) or pages[c], "posts", 10, 8, 0)
+        self.assertEqual([p["code"] for p in items], ["AAAAA1", "AAAAA2", "AAAAA3"])
+        self.assertEqual(meta, {"pages": 2, "received": 4, "duplicates": 1, "has_more": False})
+        items, _, meta = reels.collect(lambda c: pages[c], "posts", 10, 1, 0)
+        self.assertEqual(meta["pages"], 1)                   # --max-pages respecté
+        items, _, meta = reels.collect(lambda c: pages[c], "posts", 1, 8, 0)
+        self.assertEqual((len(items), meta["pages"]), (1, 1))  # --limit atteint : pas de page de plus
+
+
+class Commands(unittest.TestCase):
+    def test_search_offline_through_upstream_parser(self):
+        seen = {}
+
+        def graphql(name, **kw):
+            seen.update(kw)
+            return fixture("popular_travel.json")
+        with mock.patch.object(reels.discovery, "graphql", graphql):
+            code, out, _ = run(["search", "Travel", "--json", "--limit", "2", "--max-pages", "1", "--caption-len", "40"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["keyword"], "travel")
+        data = json.loads(out)
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["results"][0]["play_count"], 30178854)
+        self.assertIn("like_count", data["unavailable"])
+        self.assertTrue(all(len(r["caption"]) <= 40 for r in data["results"]))
+        self.assertTrue(data["related"])
+
+    def test_urls_format(self):
+        with mock.patch.object(reels.discovery, "graphql", lambda name, **kw: fixture("popular_travel.json")):
+            code, out, _ = run(["search", "travel", "--urls", "--limit", "3", "--max-pages", "1"])
+        self.assertEqual(out.split(), [f"https://www.instagram.com/reel/{c}/" for c in ("DTfS7SMEk8B", "DSI7LxnEbrb", "DW14TyKjKya")])
+
+    def test_details_offline(self):
+        asked = {}
+
+        def graphql(name, **kw):
+            asked[name] = kw
+            return fixture("post_loggedout_carousel.json")
+        with mock.patch.object(reels.posts, "graphql", graphql):
+            code, out, _ = run(["details", "https://www.instagram.com/p/DdEo7DPG8x2/", "--json"])
+        data = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(asked), ["PolarisLoggedOutDesktopWWWPostRootContentQuery"])  # 1 seule requête
+        self.assertEqual((data["like_count"], data["comment_count"]), (343210, 7377))
+
+    def test_exit_codes(self):
+        f = reels.fetch
+        for exc, expected in ((f.InstagramBlocked("429"), 5), (f.InstagramGated("login"), 5),
+                              (f.InstagramUpstreamError("5xx"), 6), (f.InstagramNotFound("x"), 4)):
+            with mock.patch.object(reels.discovery, "search_keyword", side_effect=exc):
+                code, out, err = run(["search", "x"])
+            self.assertEqual(code, expected)
+            self.assertEqual(out, "")
+            self.assertEqual(json.loads(err)["exit"], expected)
+        with mock.patch.object(reels.discovery, "search_keyword", return_value={"posts": [], "next_cursor": None}):
+            self.assertEqual(run(["search", "x"])[0], 3)
+
+    def test_download_argv_is_safe(self):
+        with mock.patch.object(reels.shutil, "which", side_effect=lambda n: "/bin/" + n if n == "yt-dlp" else None), \
+                mock.patch.object(reels.subprocess, "run") as sp, mock.patch.object(reels.os, "makedirs"), \
+                mock.patch.object(reels.os.path, "isfile", return_value=True), \
+                mock.patch.object(reels.os.path, "getsize", return_value=10):
+            sp.return_value = mock.Mock(returncode=0, stdout="/tmp/x/DfA_PjVyPON.mp4\n", stderr="")
+            code, out, _ = run(["download", "https://www.instagram.com/reels/DfA_PjVyPON/?igsh=zz", "--out", "/tmp/x"])
+        argv = sp.call_args.args[0]
+        self.assertEqual(code, 0)
+        self.assertNotIn("shell", sp.call_args.kwargs)
+        for flag in ("--no-config", "--no-cookies", "--"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[-2:], ["--", "https://www.instagram.com/reel/DfA_PjVyPON/"])  # URL reconstruite
+        self.assertEqual(out.strip(), "/tmp/x/DfA_PjVyPON.mp4")
+
+
+class YtDlp(unittest.TestCase):
+    def test_meta_compact_and_safe_argv(self):
+        which, run_ = fake_ytdlp()
+        with which, run_ as sp:
+            code, out, _ = run(["meta", "https://www.instagram.com/reel/DgIfuC8x6Ml/?igsh=x", "--comments", "1", "--json"])
+        data = json.loads(out)
+        self.assertEqual(code, 0)
+        r = data["results"][0]
+        self.assertEqual((r["published_at"], r["like_count"], r["comment_count"]), ("2026-11-24T17:33:26Z", 3, 6))
+        self.assertEqual(data["unavailable"], ["play_count"])           # yt-dlp ne donne pas les vues
+        self.assertEqual(r["top_comments"][0]["text"], "top")
+        argv = sp.call_args.args[0]
+        self.assertIn("--no-config", argv)
+        self.assertIn("--skip-download", argv)
+        self.assertEqual(argv[-2:], ["--", "https://www.instagram.com/reel/DgIfuC8x6Ml/"])
+
+    def test_meta_full_drops_heavy_keys(self):
+        which, run_ = fake_ytdlp()
+        with which, run_:
+            _, out, _ = run(["meta", "DgIfuC8x6Ml", "--full"])
+        res = json.loads(out)["results"][0]
+        self.assertNotIn("formats", res)
+        self.assertEqual(res["like_count"], 3)
+
+    def test_meta_reads_stdin_and_validates_all_first(self):
+        which, run_ = fake_ytdlp()
+        with which, run_ as sp, mock.patch.object(sys, "stdin", io.StringIO("DgIfuC8x6Ml\nhttps://evil.com/reel/x/\n")):
+            code, _, err = run(["meta", "-"])
+        self.assertEqual(code, 2)
+        sp.assert_not_called()                                           # aucune requête si une URL est invalide
+
+    def test_ytdlp_error_classes(self):
+        self.assertEqual(reels.ytdlp_error("ERROR: rate-limit reached or login required").code, 5)
+        self.assertEqual(reels.ytdlp_error("HTTP Error 404").code, 4)
+        self.assertEqual(reels.ytdlp_error("boom").code, 7)
+
+    def test_search_enrich_ytdlp_keeps_plays(self):
+        page = {"posts": [post("DgIfuC8x6Ml", plays=3387)], "next_cursor": None, "related_keywords": []}
+        which, run_ = fake_ytdlp()
+        with which, run_, mock.patch.object(reels.discovery, "search_keyword", return_value=page):
+            code, out, _ = run(["search", "x", "--enrich", "ytdlp", "--json"])
+        data = json.loads(out)
+        r = data["results"][0]
+        self.assertEqual((code, data["enriched"], data["unavailable"]), (0, "1/1", []))
+        self.assertEqual((r["play_count"], r["like_count"], r["published_at"]), (3387, 3, "2026-11-24T17:33:26Z"))
+
+    def test_enrich_stops_on_block(self):
+        page = {"posts": [post("AAAAA1"), post("AAAAA2")], "next_cursor": None}
+        which, run_ = fake_ytdlp(returncode=1, stderr="ERROR: rate-limit reached or login required")
+        with which, run_ as sp, mock.patch.object(reels.discovery, "search_keyword", return_value=page):
+            code, out, err = run(["search", "x", "--enrich", "ytdlp", "--json", "--delay", "0"])
+        self.assertEqual(code, 5)
+        self.assertEqual(sp.call_count, 1)                               # arrêt dès le premier refus
+        self.assertEqual(json.loads(out)["enriched"], "0/2")             # données partielles quand même
+
+    def test_enrich_limit(self):
+        self.assertEqual(run(["search", "x", "--enrich", "ytdlp", "--limit", "31"])[0], 2)
+
+
+class Help(unittest.TestCase):
+    def test_help_topics(self):
+        code, out, _ = run(["help"])
+        self.assertEqual(code, 0)
+        self.assertIn("CODES", out)
+        code, out, _ = run(["help", "search"])
+        self.assertIn("--enrich", out)
+        code, out, _ = run(["help", "guide"])
+        self.assertIn("yt-dlp", out)
+        self.assertEqual(run(["help", "nope"])[0], 2)
+
+    def test_doctor_offline(self):
+        code, out, _ = run(["doctor"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("29032174876406682", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

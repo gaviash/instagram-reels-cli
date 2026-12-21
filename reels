@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Lance la CLI dans le venv du projet, en mode isolé (ni PYTHONPATH ni site utilisateur).
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+exec "$DIR/.venv/bin/python" -I "$DIR/reels.py" "$@"

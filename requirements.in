@@ -1,0 +1,1 @@
+curl_cffi>=0.15.0  # CVE-2026-33752 corrigée en 0.15.0

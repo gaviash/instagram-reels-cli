@@ -1,0 +1,12 @@
+# code tiers cloné par install.sh, environnement, sorties
+upstream/
+.venv/
+downloads/
+videos/
+__pycache__/
+*.py[cod]
+# données de mesure : contenu Instagram de tiers et URL CDN signées, jamais publiées
+bench/raw/
+bench/out/
+bench/dl/
+bench/timings.txt
