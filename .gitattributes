@@ -1,0 +1,8 @@
+# Git pour Windows (core.autocrlf) ne doit pas passer les scripts bash en CRLF : bash ne les lirait plus.
+* text=auto
+*.sh text eol=lf
+reels text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+# PowerShell 5.1 : CRLF et BOM UTF-8 (sans BOM, il lit le fichier en cp1252 et casse les accents)
+*.ps1 text eol=crlf

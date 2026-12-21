@@ -3,7 +3,7 @@ enc = tiktoken.get_encoding("o200k_base")
 rows = {}
 for f in sorted(glob.glob(sys.argv[1] + "/*.txt")):
     n, name = os.path.basename(f)[:-4].split("_", 1)
-    t = open(f).read()
+    t = open(f, encoding="utf-8").read()
     rows.setdefault(name, {})[int(n)] = (len(t.encode()), len(enc.encode(t)))
 print("| sortie | " + " | ".join(f"{n} rés. octets / tokens" for n in (10, 20, 50, 96)) + " |")
 print("|---|" + "---|" * 4)

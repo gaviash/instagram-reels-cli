@@ -5,7 +5,7 @@ description: Find popular public Instagram Reels by keyword or hashtag, read Ins
 
 # instagram-reels
 
-CLI `reels`, dans le PATH après `install.sh --link` ; sinon `<dossier du dépôt>/reels`. Données sur stdout, erreurs JSON sur stderr. Aide : `reels help`.
+CLI `reels`, dans le PATH après `install.sh --link` ; sinon `<dossier du dépôt>/reels`. Sous PowerShell : `reels.ps1` (`<dossier>\reels.ps1`), code de sortie dans `$LASTEXITCODE`, JSON via `| ConvertFrom-Json`. Données sur stdout, erreurs JSON sur stderr. Aide : `reels help`.
 
 | Besoin | Commande |
 |---|---|

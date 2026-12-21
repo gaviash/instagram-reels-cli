@@ -33,7 +33,8 @@ Je n'ai trouvé ni code malveillant, ni télémétrie, ni exfiltration. Le code 
 8. `details` et `--enrich omkar` appellent directement la requête anonyme (`PolarisLoggedOutDesktopWWWPostRootContentQuery`). Ils n'essaient plus d'abord la requête « connectée » `/graphql/query`, qui répondait 401 et a répondu **403** après environ 100 requêtes le 2026-12-21 : une requête de moins par Reel, et aucun appel à un endpoint qui refuse.
 9. `--enrich` est plafonné à 30 Reels par commande. Au premier refus (code 5), il s'arrête et renvoie les données partielles.
 10. yt-dlp : `--no-plugin-dirs` (pas de plugins locaux), `--extractor-retries 0 --retries 1`, erreurs classées sur le message complet. `INSTAGRAM_DEBUG_DIR` et `PORT` sont retirés de l'environnement, comme `INSTAGRAM_PROXY`. Les valeurs venant d'Instagram sont ramenées à une ligne en sortie texte.
-11. Dépôt : seules `curl_cffi` et ses 3 dépendances sont installées (`bottle` et `cheroot` ne servent qu'au serveur). Elles sont épinglées **avec hachages** (`--require-hashes`). Le commit upstream est vérifié par `install.sh` et `reels doctor`.
+11. Windows : lanceur `reels.ps1`, sans `.cmd`. cmd.exe réinterprète `&`, `|`, `%` et `"` dans les arguments d'un fichier batch, et un mot-clé associé venu d'Instagram, relancé par un agent, pourrait y injecter une commande. `install.ps1` ne change pas la stratégie d'exécution : il l'indique et laisse le choix à l'utilisateur.
+12. Dépôt : seules `curl_cffi` et ses 3 dépendances sont installées (`bottle` et `cheroot` ne servent qu'au serveur). Elles sont épinglées **avec hachages** (`--require-hashes`). Le commit upstream est vérifié par `install.sh` et `reels doctor`.
 
 ## Risques résiduels
 

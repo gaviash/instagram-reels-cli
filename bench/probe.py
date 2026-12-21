@@ -24,9 +24,9 @@ def run(name, fn):
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
     dt = round(time.time() - t, 2)
-    json.dump(out, open(os.path.join(HERE, "raw", name + ".json"), "w"), ensure_ascii=False, indent=1)
+    json.dump(out, open(os.path.join(HERE, "raw", name + ".json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     json.dump([{k: v for k, v in l.items() if k != "text"} | {"body": l["text"]} for l in LOG],
-              open(os.path.join(HERE, "raw", name + ".http.json"), "w"), ensure_ascii=False)
+              open(os.path.join(HERE, "raw", name + ".http.json"), "w", encoding="utf-8"), ensure_ascii=False)
     print(json.dumps({"test": name, "s": dt, "requests": len(LOG), "statuses": [l["status"] for l in LOG],
                       "error": err}), flush=True)
     return out

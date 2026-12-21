@@ -4,10 +4,12 @@ CLI locale, pensée pour les agents IA, qui cherche des Reels Instagram **public
 
 ```bash
 git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-reels-cli
-./install.sh --online          # ~1 min : upstream épinglé, .venv, 33 tests, diagnostic, 1 vraie recherche
+./install.sh --online          # ~1 min : upstream épinglé, .venv, 35 tests, diagnostic, 1 vraie recherche
 ./reels help                   # aide ; ./reels help guide pour le mode d'emploi complet
 ./reels search "ai tools" --limit 10 --sort plays --enrich ytdlp
 ```
+
+Windows (PowerShell 5.1 ou 7) : `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Online`, puis `.\reels.ps1 help`. Sous Git Bash (le shell de Claude Code), mêmes commandes que Linux. Détails : [GUIDE § 1](docs/GUIDE.md#1-installation).
 
 | Commande | Rôle |
 |---|---|

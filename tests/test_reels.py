@@ -27,7 +27,7 @@ def fake_ytdlp(returncode=0, stdout=None, stderr=""):
 
 
 def fixture(name):
-    with open(os.path.join(FIX, name)) as f:
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -164,7 +164,7 @@ class Commands(unittest.TestCase):
         argv = sp.call_args.args[0]
         self.assertEqual(code, 0)
         self.assertNotIn("shell", sp.call_args.kwargs)
-        for flag in ("--no-config", "--no-cookies", "--"):
+        for flag in ("--no-config", "--no-plugin-dirs", "--no-cookies", "--encoding", "--"):
             self.assertIn(flag, argv)
         self.assertEqual(argv[-2:], ["--", "https://www.instagram.com/reel/DfA_PjVyPON/"])  # URL reconstruite
         self.assertEqual(out.strip(), "/tmp/x/DfA_PjVyPON.mp4")
@@ -324,6 +324,31 @@ class ReviewFixes(unittest.TestCase):
     def test_shortcode_from_instagram_is_validated(self):
         with self.assertRaises(reels.Fail):
             reels.canonical("--exec=x")
+
+
+class Windows(unittest.TestCase):
+    def test_emoji_caption_survives_a_cp1252_pipe(self):
+        raw = io.BytesIO()
+        cp1252 = io.TextIOWrapper(raw, encoding="cp1252")
+        evil = post("AAAAA1", plays=1)
+        evil["caption"] = "cookies 🍪 ❤️‍🔥"
+        with mock.patch.object(reels.discovery, "search_keyword", return_value={"posts": [evil], "next_cursor": None}), \
+                mock.patch.object(sys, "stdout", cp1252), contextlib.redirect_stderr(io.StringIO()):
+            code = reels.main(["search", "x"])
+            sys.stdout.flush()
+        self.assertEqual(code, 0)
+        self.assertIn("cookies 🍪", raw.getvalue().decode("utf-8"))
+
+
+    def test_powershell_scripts_survive_windows_powershell_5(self):
+        for name in ("install.ps1", "reels.ps1"):
+            data = open(os.path.join(ROOT, name), "rb").read()
+            self.assertTrue(data.startswith(b"\xef\xbb\xbf"), f"{name} : BOM UTF-8 requis (sinon lu en cp1252)")
+            text = data.decode("utf-8-sig")
+            self.assertNotIn("\n", text.replace("\r\n", ""), f"{name} : fins de ligne CRLF")
+            for quote in "\u2018\u2019\u201c\u201d\u2014":   # devenus guillemets PowerShell en cp1252
+                self.assertNotIn(quote, text, f"{name} contient {quote!r}")
+        self.assertNotIn(".cmd", [os.path.splitext(f)[1] for f in os.listdir(ROOT)])  # cmd.exe réinterpréterait & | %
 
 
 if __name__ == "__main__":

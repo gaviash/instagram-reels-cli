@@ -11,6 +11,24 @@ git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-ree
 ./install.sh --link     # idem + lien ~/.local/bin/reels
 ```
 
+**Windows, PowerShell** (Windows PowerShell 5.1 ou PowerShell 7) :
+
+```powershell
+git clone https://github.com/gaviash/instagram-reels-cli.git; cd instagram-reels-cli
+powershell -ExecutionPolicy Bypass -File .\install.ps1           # ou : -Online, -Link
+.\reels.ps1 help
+```
+
+**Windows, Git Bash** (le shell de Claude Code sous Windows) : les mêmes commandes que Linux (`./install.sh`, `./reels`). `.gitattributes` garde les scripts bash en LF malgré `core.autocrlf`.
+
+| Windows | Détail |
+|---|---|
+| Prérequis | `winget install Git.Git`, puis de même `astral-sh.uv`, `yt-dlp.yt-dlp`, `Gyan.FFmpeg` (une commande par outil ; uv installe Python 3.12 s'il manque) |
+| Lanceur | `.\reels.ps1`, ou `reels` après `-Link` (`~\.local\bin\reels.ps1`, à mettre dans le PATH) ; pas de `.cmd` : cmd.exe réinterpréterait `&`, `|`, `%` venus d'Instagram |
+| Stratégie d'exécution | `install.ps1` passe par `-ExecutionPolicy Bypass`. `reels.ps1` demande `RemoteSigned` au moins : `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, au choix de l'utilisateur |
+| Encodage | sortie de la CLI en UTF-8 ; `reels.ps1` règle l'encodage de la console le temps de l'appel. Avec `python.exe` direct, lancer d'abord `[Console]::OutputEncoding = [Text.UTF8Encoding]::new()` |
+| Codes de sortie | `$LASTEXITCODE` après chaque appel |
+
 | Prérequis | Pourquoi | Obligatoire |
 |---|---|---|
 | Python ≥ 3.10, git, accès à GitHub et PyPI | CLI, clone de l'upstream, dépendances | oui |
@@ -93,6 +111,14 @@ reels search "ai tools" --limit 10 --enrich ytdlp --json \
  | jq -r '.results[] | [.url, .play_count, .like_count, .comment_count, .published_at] | @tsv'
 ```
 
+```powershell
+(.\reels.ps1 search "ai tools" --limit 10 --enrich ytdlp --json | ConvertFrom-Json).results |
+  Select-Object url, play_count, like_count, comment_count, published_at,
+    @{n = "engagement"; e = { [math]::Round(($_.like_count + $_.comment_count) / [math]::Max($_.play_count, 1), 4) }} |
+  Format-Table
+.\reels.ps1 search "ai tools" --urls --limit 5 | .\reels.ps1 meta - --comments 3 --json   # les tubes marchent aussi
+```
+
 ## 6. yt-dlp : les bonnes commandes
 
 `reels meta` et `reels download` lancent yt-dlp avec des options sûres. Pour l'appeler directement, garder **toujours** ces options :
@@ -105,6 +131,17 @@ jq '{id, channel, uploader, timestamp, upload_date, like_count, comment_count, d
      comments: [.comments[]? | {author, text, like_count}]}' meta.json
 yt-dlp $SAFE -S "vcodec:h264,res,acodec:aac" --merge-output-format mp4 -o "%(id)s.%(ext)s" -- "$URL"
 ffprobe -v error -show_entries format=duration -of csv=p=0 DgIfuC8x6Ml.mp4    # durée réelle
+```
+
+```powershell
+$SAFE = @("--no-config", "--no-plugin-dirs", "--no-cookies", "--no-playlist", "--no-warnings", "--encoding", "utf-8", "--extractor-retries", "0")
+$URL = "https://www.instagram.com/reel/DgIfuC8x6Ml/"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()                    # sinon accents et emojis illisibles
+$meta = yt-dlp @SAFE --skip-download --dump-json -- $URL | ConvertFrom-Json   # pas de « > fichier » : UTF-16 en 5.1
+$meta | Select-Object id, channel, uploader, timestamp, upload_date, like_count, comment_count, description
+$meta.comments | Select-Object author, text, like_count
+yt-dlp @SAFE -S "vcodec:h264,res,acodec:aac" --merge-output-format mp4 -o "%(id)s.%(ext)s" -- $URL
+ffprobe -v error -show_entries format=duration -of csv=p=0 DgIfuC8x6Ml.mp4
 ```
 
 | Champ yt-dlp | Contenu | Remarque |
@@ -159,4 +196,10 @@ git -C upstream fetch && git -C upstream log --oneline origin/HEAD -5   # lire l
 git -C upstream rev-parse origin/HEAD > UPSTREAM_COMMIT                  # après relecture du diff
 ./install.sh --online
 uv pip compile --generate-hashes --python-version 3.10 requirements.in -o requirements.lock   # dépendances
+```
+
+```powershell
+git -C upstream fetch; git -C upstream log --oneline origin/HEAD -5
+git -C upstream rev-parse origin/HEAD | Set-Content -Encoding ascii UPSTREAM_COMMIT   # jamais « > » (UTF-16 en 5.1)
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Online
 ```

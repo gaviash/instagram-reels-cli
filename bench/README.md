@@ -14,4 +14,6 @@ Volume limité : environ 40 requêtes au total. Arrêter au premier code 5 ou HT
 | Tokens (o200k, approximation) | `uvx --with tiktoken python count_tokens.py out` | 0 |
 | Temps de bout en bout | `for n in 10 20 50; do time ../reels search "ai tools" --limit $n --json >/dev/null; done` | 8 |
 
+Sous Windows : remplacer `../.venv/bin/python` par `..\.venv\Scripts\python.exe` et mesurer les temps avec `Measure-Command { ..\reels.ps1 search "ai tools" --limit 10 --json }`.
+
 `probe.py` appelle directement les fonctions de l'upstream. Il compte chaque requête HTTP en instrumentant `curl_cffi` et enregistre la réponse brute d'Instagram (`raw/*.http.json`) à côté de la sortie parsée (`raw/*.json`). C'est ce qui permet de distinguer les champs réellement renvoyés de ceux simplement prévus par le parseur.

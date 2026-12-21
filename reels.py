@@ -40,18 +40,20 @@ ENRICH_MAX = 30      # au-delà, trop de requêtes pour une seule commande
 COMPACT = ["url", "author", "caption", "published_at", "play_count", "like_count", "comment_count"]
 IG_EPOCH_MS = 1314220021721  # les ids média Instagram encodent l'heure de création (ms) dans les bits hauts
 # ignore config et plugins utilisateur ; relances bornées (on ne contourne pas un refus)
-YTDLP_SAFE = ["--no-config", "--no-plugin-dirs", "--no-cookies", "--no-playlist", "--no-warnings",
+YTDLP_SAFE = ["--no-config", "--no-plugin-dirs", "--no-cookies", "--no-playlist", "--no-warnings", "--encoding", "utf-8",
               "--extractor-retries", "0", "--retries", "1", "--fragment-retries", "1"]
+UTF8 = {"text": True, "encoding": "utf-8", "errors": "replace"}  # Windows : sinon décodé en cp1252
 YTDLP_BLOCK = re.compile(r"HTTP Error (401|403|429)|rate.?limit|login required|too many requests|checkpoint", re.I)
 YTDLP_MISSING = re.compile(r"HTTP Error 404|does not exist|not available|unavailable", re.I)
 YTDLP_HEAVY = {"formats", "requested_formats", "thumbnails", "http_headers", "_version", "_filename", "filename",
                "requested_subtitles", "_has_drm", "epoch"}
 EXIT = {0: "ok", 2: "entrée invalide", 3: "aucun résultat", 4: "introuvable",
         5: "refusé par Instagram : ARRÊTER les requêtes", 6: "erreur réseau ou amont : un seul nouvel essai, plus tard",
-        7: "échec yt-dlp / téléchargement", 8: "installation incomplète : lancer ./install.sh"}
+        7: "échec yt-dlp / téléchargement", 8: "installation incomplète : lancer install.sh (install.ps1 sous Windows)"}
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # échappements terminal (ANSI) venus d'Instagram
 
 OVERVIEW = f"""reels {VERSION} — Reels Instagram publics, sans compte ni cookie ni proxy.
+Lancement : ./reels (Linux, macOS, Git Bash) · .\\reels.ps1 (PowerShell) · reels après --link / -Link.
 
 COMMANDES
   search "mot clé"       Reels par mot-clé (+ mots-clés associés)         1 requête / 12 Reels
@@ -263,7 +265,7 @@ def ytdlp_meta(code, timeout):
             "--", canonical(code)]
     log(" ".join(argv))
     try:
-        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout * 4)
+        res = subprocess.run(argv, capture_output=True, timeout=timeout * 4, **UTF8)
     except subprocess.TimeoutExpired:
         raise Fail(6, "yt-dlp : délai dépassé")
     if res.returncode != 0:
@@ -646,7 +648,7 @@ def cmd_download(args):
             "-P", out_dir, "-o", "%(id)s.%(ext)s", "--print", "after_move:filepath", "--", canonical(code)]
     log(" ".join(argv))
     try:
-        res = subprocess.run(argv, capture_output=True, text=True, timeout=args.timeout * 10)
+        res = subprocess.run(argv, capture_output=True, timeout=args.timeout * 10, **UTF8)
     except subprocess.TimeoutExpired:
         raise Fail(7, "yt-dlp : délai dépassé")
     path = (res.stdout.strip().splitlines() or [""])[-1]
@@ -678,8 +680,8 @@ def cmd_doctor(args):
         ver = tuple(int(x) for x in re.findall(r"\d+", curl_cffi.__version__)[:3])
         check("curl_cffi", ver >= (0, 15, 0), f"{curl_cffi.__version__} (>= 0.15.0 requis, CVE-2026-33752)")
     except ImportError:
-        check("curl_cffi", False, "absent : lancer ./install.sh")
-    with open(os.path.join(HERE, "UPSTREAM_COMMIT")) as f:
+        check("curl_cffi", False, "absent : lancer install.sh (install.ps1 sous Windows)")
+    with open(os.path.join(HERE, "UPSTREAM_COMMIT"), encoding="utf-8-sig") as f:  # BOM de PowerShell 5.1 toléré
         pinned = f.read().strip()
     head, dirty = "", ""
     if shutil.which("git") and os.path.isdir(os.path.join(UPSTREAM, ".git")):
@@ -814,8 +816,17 @@ def exit_code(e):
     return 1, f"{type(e).__name__}: {e}"
 
 
+def utf8_output():
+    """Sous Windows, une sortie redirigée est en cp1252 : les emojis des légendes la feraient planter."""
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+        if encoding != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv=None):
     global VERBOSE
+    utf8_output()
     ap, subs = parser()
     args = ap.parse_args(argv)
     args.fmt = getattr(args, "fmt", None) or "text"
@@ -829,7 +840,7 @@ def main(argv=None):
         if args.cmd == "doctor":
             return cmd_doctor(args)
         if IMPORT_ERROR is not None:
-            raise Fail(8, f"installation incomplète ({IMPORT_ERROR}) : lancer ./install.sh")
+            raise Fail(8, f"installation incomplète ({IMPORT_ERROR}) : lancer install.sh (install.ps1 sous Windows)")
         delay = getattr(args, "delay", 1.0)
         if (min(getattr(args, k, 1) for k in ("limit", "max_pages", "timeout")) < 1 or args.caption_len < 10
                 or getattr(args, "limit", 1) > PAGE * HARD_MAX_PAGES or not math.isfinite(delay) or delay < 0

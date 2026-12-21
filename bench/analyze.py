@@ -6,7 +6,7 @@ files = sorted(glob.glob(prefix + "_p*.json"))
 files = [f for f in files if not f.endswith(".http.json")]
 allp = []
 for f in files:
-    o = json.load(open(f)); allp += [(f, p) for p in o["posts"]]
+    o = json.load(open(f, encoding="utf-8")); allp += [(f, p) for p in o["posts"]]
     print(f, "posts", len(o["posts"]), "next", bool(o["next_cursor"]))
 codes = [p["code"] for _, p in allp]
 print("total", len(codes), "uniques", len(set(codes)), "doublons", len(codes) - len(set(codes)))
@@ -25,7 +25,7 @@ plays = [p["stats"]["play_count"] for _, p in allp]
 print("play_count dans l'ordre:", plays)
 likes = [p["stats"]["like_count"] for _, p in allp]
 print("like_count dans l'ordre:", likes)
-first = json.load(open(files[0]))
+first = json.load(open(files[0], encoding="utf-8"))
 print("related:", [r["keyword"] for r in first["related_keywords"]])
 print("description:", (first["description"] or {}).get("text", "")[:200])
 for _, p in allp[:4]:
