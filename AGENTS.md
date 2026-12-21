@@ -2,11 +2,11 @@
 
 ## Mise en place (une fois)
 
-1. `./install.sh` : pas de sudo, rien d'installé hors du dossier. Il doit finir par « Installation terminée ».
+1. `./install.sh` : pas de sudo, rien d'installé hors du dossier. Il faut un accès à GitHub et PyPI, pas à Instagram. Il doit finir par « Installation terminée ».
 2. En cas d'échec, lire le message :
    - « ni uv ni python3-venv » → installer uv (`curl -LsSf https://astral.sh/uv/install.sh | sh`, après accord de l'utilisateur) ;
    - « yt-dlp : ABSENT » → `pipx install yt-dlp` ou `uv tool install yt-dlp` (optionnel).
-3. `./reels doctor --online` : toutes les lignes en `ok` et une recherche qui renvoie 12 Reels.
+3. `./reels doctor --online` (1 requête Instagram) : aucune ligne `FAIL` (`warn` toléré pour yt-dlp et ffprobe), code 0. Code 5 = IP refusée par Instagram : ne pas réinstaller, attendre.
 4. Optionnel, avec l'accord de l'utilisateur : `./install.sh --link` (met `reels` dans le PATH), et copier `skill/instagram-reels/` dans `~/.claude/skills/`.
 
 Ne jamais : lancer le serveur de l'upstream (`upstream/run.py` écoute sur `0.0.0.0` sans authentification), ajouter des cookies ou un compte, définir `INSTAGRAM_PROXY`, modifier `upstream/` (épinglé et vérifié).

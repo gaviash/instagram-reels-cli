@@ -106,3 +106,5 @@ Démarrage de la CLI (`--help`) : 0,05 s. Temps réseau d'une page GraphQL (29 m
 | `search "cookie bakery" --limit 2 --enrich omkar` (ancienne version, via `posts.full_item`) | 1/2, puis **HTTP 403 sur `PolarisPostRootQuery`** (`/graphql/query`) → arrêt, code 5, résultats partiels conservés |
 
 Après environ 100 requêtes en 25 minutes, l'endpoint « connecté » `/graphql/query` est passé de 401 à 403. La recherche (`/api/graphql`) répondait encore juste avant. La CLI n'appelle plus cet endpoint (`details` et `--enrich omkar` vont directement à la requête anonyme). Les requêtes ont été suspendues une dizaine de minutes avant la vérification finale.
+
+**Vérification finale, après 15 min de pause et la revue Codex.** `doctor --online` (12 Reels en 1,34 s), `search --sort plays`, `details` (1 seule requête), `--enrich omkar` (2/2, plus aucun 403), `audio`, `meta -` avec commentaires, `download` (H.264 720p + AAC, durée vérifiée). Tous en code 0, environ 9 requêtes Instagram et 2 appels yt-dlp.

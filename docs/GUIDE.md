@@ -13,12 +13,12 @@ git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-ree
 
 | Prérequis | Pourquoi | Obligatoire |
 |---|---|---|
-| Python ≥ 3.10, git | CLI, clone de l'upstream | oui |
+| Python ≥ 3.10, git, accès à GitHub et PyPI | CLI, clone de l'upstream, dépendances | oui |
 | `uv` **ou** `python3-venv` | environnement isolé `.venv` | oui |
-| yt-dlp | `meta`, `--enrich ytdlp`, `download` | non |
+| yt-dlp ≥ 2025.02 (`--no-plugin-dirs`) | `meta`, `--enrich ytdlp`, `download` | non |
 | FFmpeg | fusion vidéo + audio, contrôle de durée | non |
 
-`install.sh` ne touche à rien hors du dossier (sauf avec `--link`). Il vérifie le commit upstream (`UPSTREAM_COMMIT`) et installe les dépendances avec `--require-hashes` (`requirements.lock`). `./reels doctor` revérifie à tout moment.
+`install.sh` ne touche à rien hors du dossier, à part le cache habituel de uv ou pip (et le lien avec `--link`, qui n'écrase jamais une commande existante). Il ne contacte Instagram qu'avec `--online`. Il vérifie le commit upstream (`UPSTREAM_COMMIT`) et installe les dépendances avec `--require-hashes` (`requirements.lock`). `./reels doctor` revérifie à tout moment.
 
 ## 2. Commandes
 
@@ -36,7 +36,7 @@ git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-ree
 
 Options communes : `--json` (JSON compact), `--full` (tout), `--urls` (URL seules), `--timeout S` (20), `--caption-len N` (120), `-v` (logs).
 Recherche, hashtag, audio : `--limit N` (30, max 96), `--max-pages N` (8), `--delay S` (1), `--sort rank|plays|date`.
-Recherche, hashtag : `--max-age JOURS`, `--enrich ytdlp|omkar` (30 Reels max), `--comments N` (avec `--enrich ytdlp`). `meta` accepte aussi `--comments N`.
+Recherche, hashtag : `--max-age JOURS` (jours glissants, à la seconde ; refiltré après `--enrich`), `--enrich ytdlp|omkar` (30 Reels max), `--comments N` (exige `--enrich ytdlp`). `meta` accepte aussi `--comments N`.
 `trending --section` : `trending_now`, `entertainment`, `celebrities`, `browse_categories`, `get_inspired`, `learn_something_new`, `shop_the_trends`, `trending_month`.
 
 ## 3. Formats de sortie
@@ -49,6 +49,8 @@ url	author	plays	likes	comments	date	caption
 https://www.instagram.com/reel/DfA_PjVyPON/	amywang.online	758.7K	-	-	~2026-10-27	I literally glowed up cuz of these tools…
 # related: ai art generator tools | manus ai tool | …
 ```
+
+**En-tête** : `pages` lues, `duplicates` (Reels déjà vus), `filtered` (écartés par `--max-age`), `has_more` (Instagram a fourni une page suivante non lue), `enriched` (`k/n`), `error` (requête arrêtée : résultats partiels, code ≠ 0). Le tri (`--sort`) porte sur toutes les pages lues, avant la coupe à `--limit`.
 
 **`--json`** : les 7 champs `url, author, caption, published_at, play_count, like_count, comment_count`. Un champ null dans **tous** les résultats est retiré des objets et listé dans `unavailable`. Un champ null seulement par endroits reste `null`. Rien n'est jamais remplacé par 0.
 
@@ -96,7 +98,7 @@ reels search "ai tools" --limit 10 --enrich ytdlp --json \
 `reels meta` et `reels download` lancent yt-dlp avec des options sûres. Pour l'appeler directement, garder **toujours** ces options :
 
 ```bash
-SAFE="--no-config --no-cookies --no-playlist --no-warnings"   # ignore toute config perso (cookies, --exec)
+SAFE="--no-config --no-plugin-dirs --no-cookies --no-playlist --no-warnings --extractor-retries 0"   # ni config, ni plugins, ni cookies
 URL=https://www.instagram.com/reel/DgIfuC8x6Ml/
 yt-dlp $SAFE --skip-download --dump-json -- "$URL" > meta.json        # 1,5 s, ~33 ko
 jq '{id, channel, uploader, timestamp, upload_date, like_count, comment_count, description, width, height,
@@ -117,7 +119,8 @@ ffprobe -v error -show_entries format=duration -of csv=p=0 DgIfuC8x6Ml.mp4    # 
 | `view_count`, `duration`, `track` | **null** sur Instagram | vues : `search`/`audio` ; durée : ffprobe ou `details` |
 
 - Ne jamais ajouter `--cookies` ni `--cookies-from-browser` : la méthode reste anonyme.
-- `-S vcodec:h264` donne un MP4 lisible partout (720p). Sans ce tri, yt-dlp prend du VP9 1080p.
+- `-S vcodec:h264` est une *préférence* : MP4 H.264 720p quand Instagram le propose, ce qui a toujours été le cas dans nos tests. Sans ce tri, yt-dlp prend du VP9 1080p.
+- `--no-plugin-dirs` désactive les plugins locaux de yt-dlp. `--extractor-retries 0 --retries 1` évitent d'insister après un refus.
 - L'avertissement « No CSRF token set by Instagram API » est sans conséquence.
 - **Sans yt-dlp** : `--full` donne `video.link`, un MP4 720p H.264 direct. Cette URL est signée et expire au bout d'environ 36 h, sur un hôte `*.fbcdn.net`. Vérifier l'hôte avant de la télécharger.
 
@@ -127,12 +130,12 @@ ffprobe -v error -show_entries format=duration -of csv=p=0 DgIfuC8x6Ml.mp4    # 
 |---|---|---|
 | 0 | ok | — |
 | 2 | entrée invalide (URL, option, lien `/share/`) | corriger l'appel |
-| 3 | aucun résultat | essayer un mot-clé associé |
+| 3 | aucun résultat | essayer un mot-clé associé ; si un mot-clé courant (`travel`) donne aussi 3, lancer `reels doctor --online` |
 | 4 | Reel, son ou page introuvable | passer au suivant |
-| 5 | **refusé par Instagram** (blocage, mur de connexion) | **arrêter toutes les requêtes** ; stdout peut contenir des résultats partiels |
-| 6 | erreur réseau ou amont (y compris un `doc_id` périmé) | un seul nouvel essai, plus tard |
+| 5 | **refusé par Instagram** (blocage, mur de connexion, y compris via yt-dlp ou `doctor --online`) | **arrêter toutes les requêtes** ; stdout peut contenir des résultats partiels |
+| 6 | erreur réseau ou amont (`doc_id` périmé, curseur refusé en cours de pagination) | un seul nouvel essai, plus tard |
 | 7 | échec yt-dlp / téléchargement | voir le message ; vérifier `reels doctor` |
-| 8 | installation incomplète | `./install.sh` |
+| 8 | installation incomplète (`.venv` ou upstream absent, upstream modifié) | `./install.sh` |
 
 ## 8. Limites
 
@@ -140,6 +143,8 @@ ffprobe -v error -show_entries format=duration -of csv=p=0 DgIfuC8x6Ml.mp4    # 
 - `trending` est général et centré sur les États-Unis ; pas de filtre par sujet.
 - Les `doc_id` GraphQL viennent du code d'Instagram (récupérés le 2026-09-22) et peuvent changer. Symptôme : code 6 « execution error ». Remède : mettre à jour `UPSTREAM_COMMIT` vers un commit upstream plus récent, puis relancer `./install.sh` et `./reels doctor --online`.
 - Aucune relance automatique : un blocage n'est jamais contourné.
+- Une réponse Instagram dégradée (HTTP 200 sans données) ressemble à « aucun résultat » (code 3). Voir le code 3 au § 7.
+- Un proxy défini par le système (`HTTPS_PROXY`) est utilisé par libcurl. C'est la configuration réseau de la machine, la CLI n'y touche pas.
 - Volume raisonnable : environ 85 requêtes sur une séance de 15 minutes n'ont déclenché aucun blocage. Ce n'est pas une garantie.
 - Les conditions d'utilisation d'Instagram interdisent la collecte automatisée : usage personnel et modéré seulement. Les vidéos téléchargées restent la propriété de leurs auteurs.
 

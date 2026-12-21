@@ -99,11 +99,11 @@ class Output(unittest.TestCase):
         calls = []
         items, _, meta = reels.collect(lambda c: calls.append(c) or pages[c], "posts", 10, 8, 0)
         self.assertEqual([p["code"] for p in items], ["AAAAA1", "AAAAA2", "AAAAA3"])
-        self.assertEqual(meta, {"pages": 2, "received": 4, "duplicates": 1, "has_more": False})
+        self.assertEqual(meta, {"pages": 2, "received": 4, "duplicates": 1, "filtered": 0, "has_more": False, "error": None})
         items, _, meta = reels.collect(lambda c: pages[c], "posts", 10, 1, 0)
         self.assertEqual(meta["pages"], 1)                   # --max-pages respecté
         items, _, meta = reels.collect(lambda c: pages[c], "posts", 1, 8, 0)
-        self.assertEqual((len(items), meta["pages"]), (1, 1))  # --limit atteint : pas de page de plus
+        self.assertEqual((len(items), meta["pages"]), (2, 1))  # --limit atteint : pas de page de plus, page gardée entière
 
 
 class Commands(unittest.TestCase):
@@ -180,7 +180,7 @@ class YtDlp(unittest.TestCase):
         r = data["results"][0]
         self.assertEqual((r["published_at"], r["like_count"], r["comment_count"]), ("2026-11-24T17:33:26Z", 3, 6))
         self.assertEqual(data["unavailable"], ["play_count"])           # yt-dlp ne donne pas les vues
-        self.assertEqual(r["top_comments"][0]["text"], "top")
+        self.assertEqual(r["top_comments"][0]["text"], "low")  # ordre d'Instagram
         argv = sp.call_args.args[0]
         self.assertIn("--no-config", argv)
         self.assertIn("--skip-download", argv)
@@ -243,7 +243,87 @@ class Help(unittest.TestCase):
     def test_doctor_offline(self):
         code, out, _ = run(["doctor"])
         self.assertEqual(code, 0, out)
-        self.assertIn("29032174876406682", out)
+        from instagram.queries import QUERIES  # pas d'identifiant codé en dur : suit le commit épinglé
+        self.assertIn(QUERIES["PolarisLoggedOutPopularSearchPageQuery"]["doc_id"], out)
+
+
+class ReviewFixes(unittest.TestCase):
+    """Un test par point retenu de la revue Codex (docs/REVIEW_CODEX.md)."""
+
+    def test_sort_happens_before_limit(self):
+        page = {"posts": [post(f"AAAAA{i}", plays=i) for i in range(1, 6)], "next_cursor": None}
+        with mock.patch.object(reels.discovery, "search_keyword", return_value=page):
+            _, out, _ = run(["search", "x", "--limit", "2", "--sort", "plays", "--urls"])
+        self.assertEqual(out.split(), ["https://www.instagram.com/reel/AAAAA5/", "https://www.instagram.com/reel/AAAAA4/"])
+
+    def test_sort_plays_zero_before_unknown(self):
+        items = reels.sort_items([post("AAAAA1", plays=None), post("AAAAA2", plays=0), post("AAAAA3", plays=7)], "plays")
+        self.assertEqual([p["code"] for p in items], ["AAAAA3", "AAAAA2", "AAAAA1"])
+
+    def test_max_age_uses_exact_time(self):
+        p = post("AAAAA1")
+        p["published_at"] = reels.iso(reels.time.time() - 20 * 3600)  # il y a 20 h
+        self.assertTrue(reels.max_age_filter(1)(p))
+        p["published_at"] = reels.iso(reels.time.time() - 26 * 3600)
+        self.assertFalse(reels.max_age_filter(1)(p))
+
+    def test_partial_results_kept_when_page_2_is_refused(self):
+        calls = []
+
+        def fn(q, cursor=None):
+            calls.append(cursor)
+            if cursor:
+                raise reels.fetch.InstagramBlocked("HTTP 429")
+            return {"posts": [post("AAAAA1", plays=1)], "next_cursor": "c1"}
+        with mock.patch.object(reels.discovery, "search_keyword", fn):
+            code, out, err = run(["search", "x", "--json", "--delay", "0"])
+        self.assertEqual(code, 5)
+        self.assertEqual(json.loads(out)["count"], 1)                    # page 1 livrée
+        self.assertEqual(len(calls), 2)                                  # aucune relance
+
+    def test_no_retry_on_block_even_for_doctor(self):
+        sent = []
+
+        def once(*a, **k):
+            sent.append(1)
+            raise reels.fetch.InstagramBlocked("HTTP 429")
+        with mock.patch.object(reels.discovery, "graphql",
+                               lambda *a, **k: reels.fetch._retrying(once, no_retry=())):
+            code, out, _ = run(["doctor", "--online"])
+        self.assertEqual((code, len(sent)), (5, 1))
+
+    def test_audio_metadata_refusal_is_not_swallowed(self):
+        with mock.patch.object(reels.discovery, "_audio_page", return_value=({}, [post("AAAAA1")], "c", True)), \
+                mock.patch.object(reels.discovery, "_audio_page_meta", side_effect=reels.fetch.InstagramBlocked("403")), \
+                mock.patch.object(reels.discovery, "audio_reels") as more:
+            code, _, _ = run(["audio", "123", "--delay", "0"])
+        self.assertEqual(code, 5)
+        more.assert_not_called()
+
+    def test_ytdlp_error_reads_whole_message(self):
+        long = "x" * 500 + " ERROR: [Instagram] abc: HTTP Error 403: Forbidden"
+        self.assertEqual(reels.ytdlp_error(long).code, 5)
+        self.assertEqual(reels.ytdlp_error("ERROR: id 1429 unsupported").code, 7)  # « 429 » dans un id
+
+    def test_text_cells_stay_on_one_line(self):
+        page = {"posts": [post("AAAAA1", plays=1)], "next_cursor": None,
+                "related_keywords": [{"keyword": "a\nb\tc"}]}
+        with mock.patch.object(reels.discovery, "search_keyword", return_value=page):
+            _, out, _ = run(["search", "x"])
+        self.assertIn("# related: a b c", out)
+
+    def test_invalid_numbers_rejected_before_any_request(self):
+        with mock.patch.object(reels.discovery, "search_keyword") as sk:
+            for argv in (["--limit", "97"], ["--delay", "nan"], ["--max-age", "-1"]):
+                self.assertEqual(run(["search", "x", *argv])[0], 2, argv)
+        sk.assert_not_called()
+
+    def test_comments_needs_ytdlp_enrich(self):
+        self.assertEqual(run(["search", "x", "--comments", "2"])[0], 2)
+
+    def test_shortcode_from_instagram_is_validated(self):
+        with self.assertRaises(reels.Fail):
+            reels.canonical("--exec=x")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ CLI locale, pensée pour les agents IA, qui cherche des Reels Instagram **public
 
 ```bash
 git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-reels-cli
-./install.sh --online          # ~1 min : upstream épinglé, .venv, 22 tests, diagnostic, 1 vraie recherche
+./install.sh --online          # ~1 min : upstream épinglé, .venv, 33 tests, diagnostic, 1 vraie recherche
 ./reels help                   # aide ; ./reels help guide pour le mode d'emploi complet
 ./reels search "ai tools" --limit 10 --sort plays --enrich ytdlp
 ```
@@ -27,6 +27,7 @@ Formats : texte tabulé (défaut), `--json`, `--full`, `--urls`. Codes de sortie
 | [docs/GUIDE.md](docs/GUIDE.md) | mode d'emploi complet : champs disponibles, veille, yt-dlp, limites |
 | [docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md) | audit de sécurité de l'upstream et de la CLI |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | mesures réelles : champs, fraîcheur, temps, tokens |
+| [docs/REVIEW_CODEX.md](docs/REVIEW_CODEX.md) | revue Codex : décisions point par point |
 | [skill/instagram-reels/SKILL.md](skill/instagram-reels/SKILL.md) | compétence Claude Code (à copier soi-même) |
 | [bench/](bench/README.md) | scripts pour refaire les mesures |
 

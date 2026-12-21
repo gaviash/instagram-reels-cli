@@ -7,6 +7,7 @@ Aide : `reels help`, `reels help <commande>`, `reels help guide`.
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -20,7 +21,8 @@ VERSION = "1.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPSTREAM = os.path.join(HERE, "upstream")
 sys.path.insert(0, UPSTREAM)
-os.environ.pop("INSTAGRAM_PROXY", None)  # aucun proxy, même si l'environnement en définit un
+for _var in ("INSTAGRAM_PROXY", "INSTAGRAM_DEBUG_DIR", "PORT"):  # pas de proxy, pas de dumps disque, pas de serveur
+    os.environ.pop(_var, None)
 
 try:
     import config
@@ -37,7 +39,11 @@ HARD_MAX_PAGES = 8   # plafond observé le 2026-12-21 : has_more=false après 8 
 ENRICH_MAX = 30      # au-delà, trop de requêtes pour une seule commande
 COMPACT = ["url", "author", "caption", "published_at", "play_count", "like_count", "comment_count"]
 IG_EPOCH_MS = 1314220021721  # les ids média Instagram encodent l'heure de création (ms) dans les bits hauts
-YTDLP_SAFE = ["--no-config", "--no-cookies", "--no-playlist", "--no-warnings"]  # ignore toute config utilisateur
+# ignore config et plugins utilisateur ; relances bornées (on ne contourne pas un refus)
+YTDLP_SAFE = ["--no-config", "--no-plugin-dirs", "--no-cookies", "--no-playlist", "--no-warnings",
+              "--extractor-retries", "0", "--retries", "1", "--fragment-retries", "1"]
+YTDLP_BLOCK = re.compile(r"HTTP Error (401|403|429)|rate.?limit|login required|too many requests|checkpoint", re.I)
+YTDLP_MISSING = re.compile(r"HTTP Error 404|does not exist|not available|unavailable", re.I)
 YTDLP_HEAVY = {"formats", "requested_formats", "thumbnails", "http_headers", "_version", "_filename", "filename",
                "requested_subtitles", "_has_drm", "epoch"}
 EXIT = {0: "ok", 2: "entrée invalide", 3: "aucun résultat", 4: "introuvable",
@@ -108,6 +114,20 @@ def est_date(media_id):
         return None
 
 
+def est_ts(media_id):
+    try:
+        return ((int(str(media_id).split("_")[0]) >> 23) + IG_EPOCH_MS) / 1000
+    except (TypeError, ValueError):
+        return None
+
+
+def published_ts(p):
+    """Horodatage exact (published_at) sinon estimé depuis l'id, en secondes UTC."""
+    if p.get("published_at"):
+        return datetime.fromisoformat(p["published_at"].replace("Z", "+00:00")).timestamp()
+    return est_ts(p.get("id"))
+
+
 def iso(ts):
     try:
         return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else None
@@ -161,11 +181,16 @@ def compact(p, cap):
         out["published_est"] = est_date(p.get("id"))
     if p.get("top_comments"):
         out["top_comments"] = p["top_comments"]
+    if p.get("_omkar"):  # ajoutés par --enrich omkar
+        audio = p.get("audio") or {}
+        out["duration_s"] = p.get("duration_s")
+        out["audio"] = {k: audio.get(k) for k in ("id", "title", "artist")} if audio else None
+        out["topics"] = p.get("topics") or []
     return out
 
 
 def full(p, raw=None):
-    out = dict(p)
+    out = {k: v for k, v in p.items() if not k.startswith("_")}
     out["published_est"] = est_date(p.get("id"))
     out["duration_s"] = out.get("duration_s") or duration(p, raw)
     return out
@@ -185,6 +210,7 @@ def pack(items, cap):
 
 def post_ref(value):
     """Shortcode ou lien instagram.com /reel|/reels|/p|/tv -> (code, id). Les liens /share/ sont refusés."""
+    value = re.sub(r"^https?://", lambda m: m.group(0).lower(), str(value or "").strip(), flags=re.I)  # HTTPS:// accepté
     try:
         ref = refs.resolve_post(value)
     except ValueError as e:
@@ -197,7 +223,10 @@ def post_ref(value):
 
 
 def canonical(code):
-    return f"https://www.instagram.com/reel/{code}/"  # reconstruite depuis un shortcode validé, jamais la chaîne brute
+    """URL reconstruite depuis un shortcode validé, jamais la chaîne reçue (utilisateur ou Instagram)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{5,20}", str(code or "")):
+        raise Fail(2, f"shortcode invalide : {str(code)[:30]!r}")
+    return f"https://www.instagram.com/reel/{code}/"
 
 
 def keyword(value):
@@ -217,11 +246,13 @@ def ytdlp_bin():
 
 
 def ytdlp_error(stderr):
-    msg = trunc(stderr, 300) or "yt-dlp a échoué"
-    low = msg.lower()
-    if "rate-limit" in low or "login required" in low or "429" in low:
+    """Classe l'erreur sur le texte complet (refus d'abord), n'affiche qu'un extrait."""
+    text = stderr or ""
+    errors = [line for line in text.splitlines() if "ERROR" in line] or [text]
+    msg = trunc(" ".join(errors), 300) or "yt-dlp a échoué"
+    if YTDLP_BLOCK.search(text):
         return Fail(5, "refusé par Instagram via yt-dlp, arrêter : " + msg)
-    if "404" in low or "does not exist" in low or "not available" in low:
+    if YTDLP_MISSING.search(text):
         return Fail(4, msg)
     return Fail(7, msg)
 
@@ -244,8 +275,7 @@ def ytdlp_meta(code, timeout):
 
 
 def top_comments(d, n, cap=80):
-    rows = sorted((c for c in d.get("comments") or [] if isinstance(c, dict)),
-                  key=lambda c: -(c.get("like_count") or 0))[:n]
+    rows = [c for c in d.get("comments") or [] if isinstance(c, dict)][:n]  # ordre d'Instagram (récents)
     return [{"author": c.get("author"), "text": trunc(c.get("text"), cap), "like_count": c.get("like_count")}
             for c in rows]
 
@@ -277,14 +307,16 @@ def enrich(items, via, args):
                 if args.comments:
                     p["top_comments"] = top_comments(d, args.comments)
             else:
+                canonical(p["code"])  # même validation que pour yt-dlp
                 raw = raw_item(p["code"], p.get("id") or refs.code_to_id(p["code"]))
                 m = P.media(raw) or {}
                 p["published_at"] = m.get("published_at")
                 p["stats"]["like_count"] = (m.get("stats") or {}).get("like_count")
                 p["stats"]["comment_count"] = (m.get("stats") or {}).get("comment_count")
                 p["audio"] = m.get("audio")
-                p["duration_s"] = duration(p, raw)
+                p["duration_s"] = duration(m, raw) or duration(p)
                 p["topics"] = topics(raw)
+                p["_omkar"] = True
             done += 1
             log(f"enrich {i + 1}/{len(items)} {p['code']}")
         except Exception as e:
@@ -298,46 +330,63 @@ def enrich(items, via, args):
 # ---- pagination ----------------------------------------------------------------------
 
 def collect(fetch_page, key, limit, max_pages, delay, keep=lambda p: True):
-    """Pages successives jusqu'à `limit` items uniques, `max_pages` ou fin du curseur."""
-    seen, items, cursor, first, pages, received = set(), [], None, None, 0, 0
+    """Pages successives jusqu'à `limit` items uniques, `max_pages` ou fin du curseur. Garde toute la
+    dernière page (le tri choisit ensuite les meilleurs). Une erreur après la 1re page est rendue dans
+    meta["error"] avec les résultats déjà reçus."""
+    seen, items, cursor, first, pages, received, filtered = set(), [], None, None, 0, 0, 0
+    cursors, error = set(), None
     while pages < max_pages and len(items) < limit:
         if pages:
             time.sleep(delay)
         t = time.time()
-        page = fetch_page(cursor)
+        try:
+            page = fetch_page(cursor)
+        except Exception as e:
+            if not pages:
+                raise
+            error = e
+            break
         pages += 1
         batch = page.get(key) or []
         received += len(batch)
         first = first or page
         for p in batch:
             code = p.get("code")
-            if code and code not in seen and keep(p):
-                seen.add(code)
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            if keep(p):
                 items.append(p)
-        log(f"page {pages}: {len(batch)} reçus, {len(items)} uniques cumulés ({time.time() - t:.2f} s)")
+            else:
+                filtered += 1
+        log(f"page {pages}: {len(batch)} reçus, {len(items)} retenus ({time.time() - t:.2f} s)")
         cursor = page.get("next_cursor")
-        if not cursor:
+        if not cursor or cursor in cursors:
+            cursor = None
             break
-    meta = {"pages": pages, "received": received, "duplicates": received - len(seen), "has_more": bool(cursor)}
-    return items[:limit], first or {}, meta
+        cursors.add(cursor)
+    meta = {"pages": pages, "received": received, "duplicates": received - len(seen), "filtered": filtered,
+            "has_more": bool(cursor), "error": error}
+    return items, first or {}, meta
 
 
 def sort_items(items, how):
-    if how == "plays":
-        return sorted(items, key=lambda p: -((p.get("stats") or {}).get("play_count") or -1))
+    if how == "plays":  # inconnu après 0
+        plays = [(p.get("stats") or {}).get("play_count") for p in items]
+        return [p for _, p in sorted(zip(plays, items), key=lambda x: (x[0] is None, -(x[0] or 0)))]
     if how == "date":
-        return sorted(items, key=lambda p: p.get("published_at") or est_date(p.get("id")) or "", reverse=True)
+        return sorted(items, key=lambda p: published_ts(p) or 0, reverse=True)
     return items
 
 
 def max_age_filter(days):
     if days is None:
         return lambda p: True
-    cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
+    cutoff = time.time() - days * 86400  # jours glissants, à la seconde
 
     def keep(p):
-        d = p.get("published_at") or est_date(p.get("id"))
-        return bool(d) and datetime.fromisoformat(d[:10]).replace(tzinfo=timezone.utc).timestamp() >= cutoff
+        ts = published_ts(p)
+        return ts is not None and ts >= cutoff
     return keep
 
 
@@ -345,6 +394,11 @@ def max_age_filter(days):
 
 def say(line):
     print(CTRL.sub("", line))
+
+
+def cell(value):
+    """Une valeur venue d'Instagram, sur une seule ligne sans tabulation (sortie texte)."""
+    return " ".join(CTRL.sub("", str(value)).split()) or "-"
 
 
 def dumps(obj):
@@ -375,17 +429,19 @@ def emit_list(args, header, items, extra):
             out["related"] = [r["keyword"] for r in extra["related_keywords"]]
         print(dumps(out))
         return
-    meta = " ".join(f"{k}={v}" for k, v in header.items())
+    meta = " ".join(f"{k}={cell(v)}" for k, v in header.items())
     say(f"# {meta} count={len(rows)} unavailable={','.join(unavailable) or '-'} (~date = estimée depuis l'id)")
     say("url\tauthor\tplays\tlikes\tcomments\tdate\tcaption")
     for r in rows:
         date = (r.get("published_at") or "")[:10] or ("~" + r["published_est"] if r.get("published_est") else "-")
-        say("\t".join([r["url"], r.get("author") or "-", human(r.get("play_count")), human(r.get("like_count")),
+        say("\t".join([r["url"], cell(r.get("author") or "-"), human(r.get("play_count")), human(r.get("like_count")),
                        human(r.get("comment_count")), date, r.get("caption") or "-"]))
+        if "audio" in r or "topics" in r:
+            say(f"  ~ durée={cell(r.get('duration_s'))} audio={cell(dumps(r.get('audio')))} sujets={cell(', '.join(r.get('topics') or []))}")
         for c in r.get("top_comments") or []:
-            say(f"  > {c['author']} ({human(c['like_count'])}) {c['text']}")
+            say(f"  > {cell(c['author'])} ({human(c['like_count'])}) {c['text']}")
     if extra.get("related_keywords"):
-        say("# related: " + " | ".join(r["keyword"] for r in extra["related_keywords"]))
+        say("# related: " + " | ".join(cell(r["keyword"]) for r in extra["related_keywords"]))
 
 
 # ---- commandes -----------------------------------------------------------------------
@@ -401,24 +457,37 @@ def cmd_search(args, tag=False):
         term, fn = keyword(args.term), discovery.search_keyword
     if args.enrich and args.limit > ENRICH_MAX:
         raise Fail(2, f"--enrich est limité à {ENRICH_MAX} Reels (--limit {ENRICH_MAX} au plus)")
+    if args.enrich == "ytdlp":
+        ytdlp_bin()  # prérequis vérifié avant toute requête
+    if args.comments and args.enrich != "ytdlp":
+        raise Fail(2, "--comments demande --enrich ytdlp")
     items, first, meta = collect(lambda c: fn(term, cursor=c), "posts", args.limit,
                                  min(args.max_pages, HARD_MAX_PAGES), args.delay, max_age_filter(args.max_age))
-    log(f"{meta}")
+    log(f"{ {k: v for k, v in meta.items() if k != 'error'} }")
+    items = sort_items(items, args.sort)[: args.limit]  # tri sur toutes les pages lues, puis coupe
     header = {"hashtag" if tag else "query": term, "pages": meta["pages"], "duplicates": meta["duplicates"],
               "has_more": meta["has_more"]}
-    stopped = None
-    if args.enrich and items:
+    if meta["filtered"]:
+        header["filtered"] = meta["filtered"]
+    error = meta["error"]
+    if args.enrich and items and not error:
+        time.sleep(args.delay)
         done, stopped = enrich(items, args.enrich, args)
         header["enriched"] = f"{done}/{len(items)}"
         if stopped:
             header["enrich_error"] = stopped
-    items = sort_items(items, args.sort)
+            error = Fail(5, stopped)
+        if args.max_age is not None:  # dates exactes : on refiltre
+            items = [p for p in items if max_age_filter(args.max_age)(p)]
+        items = sort_items(items, args.sort)
+    if error:
+        header["error"] = exit_code(error)[1]
     extra = {"related_keywords": first.get("related_keywords") or []}
     if args.fmt == "full":
         extra["description"] = first.get("description")
     emit_list(args, header, items, extra)
-    if stopped:  # données partielles déjà sur stdout ; le code 5 dit à l'agent d'arrêter
-        raise Fail(5, stopped)
+    if error:  # données partielles déjà sur stdout ; le code dit à l'agent quoi faire
+        raise error
     return 0 if items else 3
 
 
@@ -445,35 +514,70 @@ def cmd_details(args):
         print(dumps(row))
     else:
         for k, v in row.items():
-            say(f"{k}\t{'-' if v is None else (dumps(v) if isinstance(v, (dict, list)) else v)}")
+            say(f"{k}\t{'-' if v is None else cell(dumps(v) if isinstance(v, (dict, list)) else v)}")
     return 0
 
 
 def cmd_meta(args):
-    values = [line.strip() for line in sys.stdin if line.strip()] if args.urls == ["-"] else args.urls
+    if args.urls == ["-"]:
+        values = []
+        for line in sys.stdin:
+            if line.strip():
+                values.append(line.strip())
+            if len(values) > ENRICH_MAX:
+                break
+    else:
+        values = args.urls
     if not values:
         raise Fail(2, "aucune URL")
     if len(values) > ENRICH_MAX:
         raise Fail(2, f"{ENRICH_MAX} URL au plus par appel")
     codes = list(dict.fromkeys(post_ref(v)[0] for v in values))  # toutes validées avant la 1re requête, dédupliquées
-    items, raws = [], {}
+    ytdlp_bin()
+    items, raws, error = [], {}, None
     for i, code in enumerate(codes):
         if i:
             time.sleep(args.delay)
         try:
             d = ytdlp_meta(code, args.timeout)
         except Fail as e:
-            if e.code == 5 or len(codes) == 1:
+            if e.code == 5:
+                error = e
+                break
+            if len(codes) == 1:
                 raise
             warn(f"{code} : {e}")
             continue
         items.append(from_ytdlp(d, code, args.comments))
-        raws[code] = {k: v for k, v in d.items() if k not in YTDLP_HEAVY}
+        raw = {k: v for k, v in d.items() if k not in YTDLP_HEAVY}
+        if "comments" in raw:
+            raw["comments"] = raw["comments"][: args.comments]
+        raws[code] = raw
+    header = {"source": "yt-dlp", "requested": len(codes)}
     if args.fmt == "full":
-        print(dumps({"source": "yt-dlp", "count": len(items), "results": [raws[p["code"]] for p in items]}))
+        print(dumps({**header, "count": len(items), "results": [raws[p["code"]] for p in items]}))
     else:
-        emit_list(args, {"source": "yt-dlp"}, items, {})
+        emit_list(args, header, items, {})
+    if error:
+        raise error
     return 0 if items else 4
+
+
+def audio_first(audio_id, delay):
+    """discovery.audio_details, mais en série et sans avaler un refus (l'upstream rend {} sur toute
+    erreur de la page de métadonnées, refus compris)."""
+    payload, reels, next_cursor, has_more = discovery._audio_page(audio_id, None)
+    time.sleep(delay)
+    try:
+        meta = discovery._audio_page_meta(audio_id)
+    except (InstagramGated, InstagramBlocked, InstagramRateLimited):
+        raise
+    except (InstagramUpstreamError, InstagramNotFound, InstagramBadRequest) as e:
+        warn(f"page audio sans métadonnées : {e}")
+        meta = {}
+    out = P.audio_page(payload, audio_id, reels, meta)
+    out.update({"reels": reels, "next_cursor": next_cursor, "has_more": has_more})
+    return out
 
 
 def cmd_audio(args):
@@ -481,12 +585,12 @@ def cmd_audio(args):
         audio_id = refs.resolve_audio(args.audio)
     except ValueError as e:
         raise Fail(2, str(e))
-    first = discovery.audio_details(audio_id)
+    first = audio_first(audio_id, args.delay)
 
     def page(cursor):
         return first if cursor is None else discovery.audio_reels(audio_id, cursor=cursor)
     items, _, meta = collect(page, "reels", args.limit, min(args.max_pages, HARD_MAX_PAGES), args.delay)
-    items = sort_items(items, args.sort)
+    items = sort_items(items, args.sort)[: args.limit]
     info = {k: first.get(k) for k in ("id", "type", "title", "artist", "reel_count", "duration_seconds")}
     if args.fmt == "full":
         header = {"audio": {k: v for k, v in first.items() if k not in ("reels", "next_cursor")}}
@@ -495,7 +599,11 @@ def cmd_audio(args):
     else:
         header = {"audio": info["id"], "title": info["title"], "artist": info["artist"], "reel_count": info["reel_count"]}
     header.update({"pages": meta["pages"], "has_more": meta["has_more"]})
+    if meta["error"]:
+        header["error"] = exit_code(meta["error"])[1]
     emit_list(args, header, items, {})
+    if meta["error"]:
+        raise meta["error"]
     return 0 if items else 3
 
 
@@ -523,7 +631,7 @@ def cmd_trending(args):
                                   for s in sections]}))
         return 0
     for s in sections:
-        names = [label(e) + (f" ({human(e['media_count'])})" if e.get("media_count") else "") for e in s["entries"]]
+        names = [cell(label(e)) + (f" ({human(e['media_count'])})" if e.get("media_count") else "") for e in s["entries"]]
         say(f"{s['section']}: " + ", ".join(names))
     return 0
 
@@ -546,12 +654,12 @@ def cmd_download(args):
         raise ytdlp_error(res.stderr)
     info = {"path": path, "bytes": os.path.getsize(path), "duration_s": None}
     if shutil.which("ffprobe"):
-        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
-                               capture_output=True, text=True, timeout=30)
         try:
+            probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                    "--", path], capture_output=True, text=True, timeout=30)
             info["duration_s"] = round(float(probe.stdout.strip()), 3)
-        except ValueError:
-            pass
+        except (subprocess.TimeoutExpired, ValueError):
+            pass  # le fichier est là ; seule la durée manque
     print(dumps(info) if args.fmt in ("json", "full") else path)
     return 0
 
@@ -573,31 +681,43 @@ def cmd_doctor(args):
         check("curl_cffi", False, "absent : lancer ./install.sh")
     with open(os.path.join(HERE, "UPSTREAM_COMMIT")) as f:
         pinned = f.read().strip()
-    head = ""
+    head, dirty = "", ""
     if shutil.which("git") and os.path.isdir(os.path.join(UPSTREAM, ".git")):
         head = subprocess.run(["git", "-C", UPSTREAM, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    check("upstream", head == pinned, (head[:12] or "absent") + f" (attendu {pinned[:12]})")
+        status = subprocess.run(["git", "-C", UPSTREAM, "status", "--porcelain"], capture_output=True, text=True)
+        dirty = status.stdout.strip() if status.returncode == 0 else "git status a échoué"
+    check("upstream", head == pinned and not dirty,
+          (head[:12] or "absent") + f" (attendu {pinned[:12]})" + (" MODIFIÉ" if dirty else ""))
     if IMPORT_ERROR is None:
         from instagram.queries import QUERIES
         check("doc_id", True, "PolarisLoggedOutPopularSearchPageQuery = " +
               QUERIES["PolarisLoggedOutPopularSearchPageQuery"]["doc_id"])
     else:
         check("import", False, str(IMPORT_ERROR))
-    ytdlp = shutil.which("yt-dlp")
-    version = subprocess.run([ytdlp, "--version"], capture_output=True, text=True).stdout.strip() if ytdlp else ""
-    check("yt-dlp", bool(ytdlp), version or "absent (meta, --enrich ytdlp et download indisponibles)", fatal=False)
+    ytdlp, version = shutil.which("yt-dlp"), ""
+    if ytdlp:
+        try:  # --no-plugin-dirs est requis par la CLI (yt-dlp >= 2025.02)
+            run_ = subprocess.run([ytdlp, "--no-plugin-dirs", "--version"], capture_output=True, text=True, timeout=15)
+            version = run_.stdout.strip() if run_.returncode == 0 else ""
+        except subprocess.TimeoutExpired:
+            pass
+    check("yt-dlp", bool(version), version or ("trop ancien ou en échec : mettre à jour" if ytdlp else
+          "absent (meta, --enrich ytdlp et download indisponibles)"), fatal=False)
     has_probe = bool(shutil.which("ffprobe"))
     check("ffprobe", has_probe, "présent" if has_probe else "absent (durée des téléchargements non vérifiée)", fatal=False)
+    online = 0
     if args.online and not bad:
         t = time.time()
         try:
             n = len(discovery.search_keyword("travel")["posts"])
-            check("en ligne", n > 0, f"search travel : {n} Reels en {time.time() - t:.2f} s")
+            rows.append(("ok  " if n else "FAIL") + f"  {'en ligne':10} search travel : {n} Reels en {time.time() - t:.2f} s")
+            online = 0 if n else 6
         except Exception as e:
-            check("en ligne", False, f"{type(e).__name__}: {e}")
+            online, msg = exit_code(e)  # 5 = refus : ne pas réinstaller, attendre
+            rows.append(f"FAIL  {'en ligne':10} code {online} : {msg}")
     for r in rows:
         say(r)
-    return 8 if bad else 0
+    return 8 if bad else online
 
 
 def cmd_help(args, subs):
@@ -686,7 +806,7 @@ def exit_code(e):
         if isinstance(e, InstagramNotFound):
             return 4, str(e) or "introuvable"
         if isinstance(e, InstagramBadRequest):
-            return 2, str(e)
+            return (6 if "invalid cursor" in str(e) else 2), str(e)
         if isinstance(e, (InstagramGated, InstagramBlocked, InstagramRateLimited)):
             return 5, f"refusé par Instagram, arrêter les requêtes : {e}"
         if isinstance(e, InstagramUpstreamError):
@@ -701,17 +821,20 @@ def main(argv=None):
     args.fmt = getattr(args, "fmt", None) or "text"
     VERBOSE = getattr(args, "verbose", False)
     try:
+        if IMPORT_ERROR is None:  # avant tout appel réseau, doctor --online compris
+            fetch.GRAPHQL_TIMEOUT = fetch.MOBILE_TIMEOUT = fetch.PAGE_TIMEOUT = getattr(args, "timeout", 20)
+            config.MAX_RETRIES = 1  # aucune relance : l'upstream relancerait un blocage avec une session neuve
         if args.cmd == "help":
             return cmd_help(args, subs)
         if args.cmd == "doctor":
             return cmd_doctor(args)
         if IMPORT_ERROR is not None:
             raise Fail(8, f"installation incomplète ({IMPORT_ERROR}) : lancer ./install.sh")
-        numbers = [getattr(args, k, 1) for k in ("limit", "max_pages", "timeout")]
-        if min(numbers) < 1 or args.caption_len < 10 or getattr(args, "delay", 0) < 0 or getattr(args, "comments", 0) < 0:
-            raise Fail(2, "valeur numérique invalide")
-        fetch.GRAPHQL_TIMEOUT = fetch.MOBILE_TIMEOUT = fetch.PAGE_TIMEOUT = args.timeout
-        config.MAX_RETRIES = 1  # aucune relance : l'upstream relancerait un blocage avec une session neuve (contournement)
+        delay = getattr(args, "delay", 1.0)
+        if (min(getattr(args, k, 1) for k in ("limit", "max_pages", "timeout")) < 1 or args.caption_len < 10
+                or getattr(args, "limit", 1) > PAGE * HARD_MAX_PAGES or not math.isfinite(delay) or delay < 0
+                or getattr(args, "comments", 0) < 0 or (getattr(args, "max_age", None) or 0) < 0):
+            raise Fail(2, "valeur numérique invalide (limit 1-96, delay >= 0, max-age >= 0, timeout >= 1)")
         handlers = {"search": cmd_search, "hashtag": lambda a: cmd_search(a, tag=True), "details": cmd_details,
                     "audio": cmd_audio, "trending": cmd_trending, "meta": cmd_meta, "download": cmd_download}
         return handlers[args.cmd](args)

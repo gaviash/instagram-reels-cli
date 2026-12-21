@@ -32,9 +32,16 @@ Je n'ai trouvé ni code malveillant, ni télémétrie, ni exfiltration. Le code 
 7. Pas de téléchargement pendant une recherche. Aucune écriture disque hors de `--out`.
 8. `details` et `--enrich omkar` appellent directement la requête anonyme (`PolarisLoggedOutDesktopWWWPostRootContentQuery`). Ils n'essaient plus d'abord la requête « connectée » `/graphql/query`, qui répondait 401 et a répondu **403** après environ 100 requêtes le 2026-12-21 : une requête de moins par Reel, et aucun appel à un endpoint qui refuse.
 9. `--enrich` est plafonné à 30 Reels par commande. Au premier refus (code 5), il s'arrête et renvoie les données partielles.
-10. Dépôt : seules `curl_cffi` et ses 3 dépendances sont installées (`bottle` et `cheroot` ne servent qu'au serveur). Elles sont épinglées **avec hachages** (`--require-hashes`). Le commit upstream est vérifié par `install.sh` et `reels doctor`.
+10. yt-dlp : `--no-plugin-dirs` (pas de plugins locaux), `--extractor-retries 0 --retries 1`, erreurs classées sur le message complet. `INSTAGRAM_DEBUG_DIR` et `PORT` sont retirés de l'environnement, comme `INSTAGRAM_PROXY`. Les valeurs venant d'Instagram sont ramenées à une ligne en sortie texte.
+11. Dépôt : seules `curl_cffi` et ses 3 dépendances sont installées (`bottle` et `cheroot` ne servent qu'au serveur). Elles sont épinglées **avec hachages** (`--require-hashes`). Le commit upstream est vérifié par `install.sh` et `reels doctor`.
 
 ## Risques résiduels
+
+Les décisions point par point sur la revue Codex sont dans [REVIEW_CODEX.md](REVIEW_CODEX.md).
+
+- **Proxy système** : libcurl suit `HTTPS_PROXY` s'il est défini (choix réseau de la machine, laissé tel quel).
+- **Redirections** : le transport de l'upstream suit les redirections. Le départ se fait toujours sur un hôte Instagram fixe ; une redirection vers un autre hôte reste théorique et non bloquée.
+- **`--out`** : choisi par l'appelant ; un lien symbolique placé dans ce dossier n'est pas contrôlé.
 
 - **Contenu non fiable** : descriptions, mots-clés et noms d'auteur sont rédigés par des tiers. On y voit beaucoup d'appels du type « Comment GUIDE… ». Un agent doit les traiter comme des données (consigne dans `SKILL.md`).
 - **URL CDN** dans `--full` : signées, elles expirent (~36 h) et pointent vers `*.fbcdn.net`. Un agent qui les télécharge directement doit vérifier l'hôte.
