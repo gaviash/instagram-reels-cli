@@ -11,6 +11,12 @@ git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-ree
 ./install.sh --link     # idem + lien ~/.local/bin/reels
 ```
 
+**macOS** : mêmes commandes que Linux, avec trois points d'attention (pas encore testé sur un vrai Mac) :
+
+1. **Python** : le `python3` d'Apple est en 3.9, trop ancien. `install.sh` l'ignore ; installer uv (qui fournit Python 3.12) ou `brew install python@3.12`.
+2. **Prérequis** : `brew install uv yt-dlp ffmpeg gh`.
+3. **PATH** : `~/.local/bin` n'est pas dans le PATH de zsh. Après `--link`, ajouter `export PATH="$HOME/.local/bin:$PATH"` à `~/.zshrc`, puis ouvrir un nouveau terminal.
+
 **Windows, PowerShell** (Windows PowerShell 5.1 ou PowerShell 7) :
 
 ```powershell

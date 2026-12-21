@@ -9,6 +9,8 @@ git clone https://github.com/gaviash/instagram-reels-cli.git && cd instagram-ree
 ./reels search "ai tools" --limit 10 --sort plays --enrich ytdlp
 ```
 
+macOS : mêmes commandes, mais Python ≥ 3.10 requis (celui d'Apple est en 3.9), `brew install uv yt-dlp ffmpeg gh`, et `~/.local/bin` à ajouter au PATH de zsh ([GUIDE § 1](docs/GUIDE.md#1-installation)).
+
 Windows (PowerShell 5.1 ou 7) : `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Online`, puis `.\reels.ps1 help`. Sous Git Bash (le shell de Claude Code), mêmes commandes que Linux. Détails : [GUIDE § 1](docs/GUIDE.md#1-installation).
 
 | Commande | Rôle |
