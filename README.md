@@ -37,3 +37,4 @@ Formats : texte tabulé (défaut), `--json`, `--full`, `--urls`. Codes de sortie
 
 - Usage personnel et modéré : les conditions d'utilisation d'Instagram interdisent la collecte automatisée, et les vidéos appartiennent à leurs auteurs.
 - Fragilité : les identifiants de requête internes d'Instagram changent sans préavis (code 6). Voir GUIDE § 10 pour mettre à jour.
+- Licence : [MIT](LICENSE). La bibliothèque omkarcloud, téléchargée à l'installation, garde sa propre licence MIT.
